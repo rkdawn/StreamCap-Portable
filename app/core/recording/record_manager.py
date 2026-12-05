@@ -15,6 +15,9 @@ from .stream_manager import LiveStreamRecorder
 
 class GlobalRecordingState:
     recordings = []
+    generation = 0
+    # This state is shared by desktop and web event loops. Protect only the
+    # synchronous list mutation; never hold a thread lock across an await.
     lock = threading.Lock()
 
 
@@ -67,25 +70,40 @@ class RecordingManager:
             recording.update_title(self._.get(recording.quality, recording.quality))
             recording.showed_checking_status = True
 
+    @staticmethod
+    def _recordings_snapshot():
+        with GlobalRecordingState.lock:
+            return (
+                [recording.to_dict() for recording in GlobalRecordingState.recordings],
+                GlobalRecordingState.generation,
+            )
+
     async def add_recording(self, recording):
         with GlobalRecordingState.lock:
             GlobalRecordingState.recordings.append(recording)
-            await self.persist_recordings()
+            GlobalRecordingState.generation += 1
+        await self.persist_recordings()
 
     async def remove_recording(self, recording: Recording):
         with GlobalRecordingState.lock:
             GlobalRecordingState.recordings.remove(recording)
-            await self.persist_recordings()
+            GlobalRecordingState.generation += 1
+        await self.persist_recordings()
 
     async def clear_all_recordings(self):
         with GlobalRecordingState.lock:
             GlobalRecordingState.recordings.clear()
-            await self.persist_recordings()
+            GlobalRecordingState.generation += 1
+        await self.persist_recordings()
 
     async def persist_recordings(self):
-        """Persist recordings to a JSON file."""
-        data_to_save = [rec.to_dict() for rec in self.recordings]
-        await self.services.config_manager.save_recordings_config(data_to_save)
+        """Persist snapshots until the latest cross-loop mutation is on disk."""
+        while True:
+            data_to_save, generation = self._recordings_snapshot()
+            await self.services.config_manager.save_recordings_config(data_to_save)
+            with GlobalRecordingState.lock:
+                if generation == GlobalRecordingState.generation:
+                    return
 
     async def update_recording_card(self, recording: Recording, updated_info: dict):
         """Update an existing recording object and persist changes to a JSON file."""
@@ -111,7 +129,6 @@ class RecordingManager:
         Start monitoring a single recording if it is not already being monitored.
         """
         if not recording.monitor_status:
-            recording.is_checking = True
             recording.is_live = False
             recording.showed_checking_status = False
             await self._update_recording(
@@ -230,22 +247,39 @@ class RecordingManager:
     def set_periodic_task_running(cls, value=True):
         cls._periodic_task_running = value
 
+    def _get_periodic_check_interval(self, fallback: int = 180) -> int:
+        """Read the monitor interval from live settings so edits apply without restart."""
+        raw_interval = self.settings.user_config.get("loop_time_seconds", fallback)
+        try:
+            return max(1, int(raw_interval))
+        except (TypeError, ValueError):
+            return max(1, int(fallback))
+
     async def setup_periodic_live_check(self, interval: int = 180):
         """Set up a periodic task to check live status."""
 
         async def periodic_check():
             logger.info("Starting periodic live check background task")
-            while True:
-                immediate_check_on_startup = self.services.settings_config.user_config.get(
-                    "check_live_on_browser_refresh", True
-                )
-                if immediate_check_on_startup:
-                    await asyncio.sleep(interval)
-                await self.check_free_space()
-                if self.services.recording_enabled:
-                    await self.check_all_live_status()
-                if not immediate_check_on_startup:
-                    await asyncio.sleep(interval)
+            try:
+                while True:
+                    try:
+                        immediate_check_on_startup = self.services.settings_config.user_config.get(
+                            "check_live_on_browser_refresh", True
+                        )
+                        if immediate_check_on_startup:
+                            await asyncio.sleep(self._get_periodic_check_interval(interval))
+                        await self.check_free_space()
+                        if self.services.recording_enabled:
+                            await self.check_all_live_status()
+                        if not immediate_check_on_startup:
+                            await asyncio.sleep(self._get_periodic_check_interval(interval))
+                    except Exception:
+                        # A transient error must not kill the monitoring task.
+                        logger.exception("Periodic live check failed; retrying after the configured interval")
+                        await asyncio.sleep(self._get_periodic_check_interval(interval))
+            finally:
+                RecordingManager.set_periodic_task_running(False)
+                self.periodic_task_started = False
 
         if not RecordingManager.is_periodic_task_running():
             RecordingManager.set_periodic_task_running(True)
@@ -255,10 +289,28 @@ class RecordingManager:
         else:
             logger.info("Periodic live check task already running globally, skipping initialization")
 
-    async def check_if_live(self, recording: Recording):
-        """Check if the live stream is available, fetch stream data and update is_live status."""
+    async def check_if_live(self, recording: Recording, manual_start: bool = False):
+        """Run one live check and always release its in-progress marker."""
+        if recording.is_checking:
+            logger.debug(f"Skip check_if_live because a check is already running: {recording.url}")
+            return
 
-        recording.manually_stopped = False
+        recording.is_checking = True
+        try:
+            await self._check_if_live(recording, manual_start=manual_start)
+        except Exception as error:
+            logger.exception(f"Live status check failed for {recording.url}: {error}")
+            recording.status_info = RecordingStatus.LIVE_STATUS_CHECK_ERROR
+            recording.is_checking = False
+            if recording.monitor_status:
+                self.services.broadcast_card_update(recording)
+                self.services.broadcast_pubsub("update", recording)
+        finally:
+            recording.is_checking = False
+
+    async def _check_if_live(self, recording: Recording, manual_start: bool = False):
+        """Check stream status, fetch stream data, and update recording state."""
+
         if recording.is_recording or recording.stopping_in_progress:
             logger.debug(f"Skip check_if_live because recording is busy: {recording.url}")
             return
@@ -270,10 +322,13 @@ class RecordingManager:
         if not recording.monitor_status:
             recording.display_title = f"[{self._['monitor_stopped']}] {recording.title}"
             recording.status_info = RecordingStatus.STOPPED_MONITORING
-            recording.is_checking = False
             self.services.broadcast_card_update(recording)
             return
 
+        # Any previous stop has finished once both busy/active guards passed.
+        # A later stop during fetch will set this again and invalidate the pull.
+        recording.manually_stopped = False
+        recording.force_stop = False
         recording.detection_time = datetime.now().time()
         recording.is_checking = True
 
@@ -313,7 +368,7 @@ class RecordingManager:
             platform = platform_key
 
         output_dir = self.settings.get_video_save_path()
-        await self.check_free_space(output_dir)
+        await self.check_free_space(recording.recording_dir or output_dir)
         if not self.services.recording_enabled:
             recording.is_checking = False
             recording.status_info = RecordingStatus.NOT_RECORDING_SPACE
@@ -332,9 +387,22 @@ class RecordingManager:
 
         semaphore = self.platform_semaphores[platform_key]
         recorder = LiveStreamRecorder(self.services, recording, recording_info)
-        async with semaphore:
-            stream_info = await recorder.fetch_stream()
-            logger.info(f"Stream Data: {stream_info}")
+        try:
+            async with semaphore:
+                stream_info = await recorder.fetch_stream()
+                logger.info(f"Stream Data: {stream_info}")
+        except Exception as error:
+            logger.exception(f"Fetch stream data failed for {recording.url}: {error}")
+            recording.is_checking = False
+            recording.status_info = RecordingStatus.LIVE_STATUS_CHECK_ERROR
+            if recording.monitor_status:
+                self.services.broadcast_card_update(recording)
+                self.services.broadcast_pubsub("update", recording)
+            return
+        # Fetching can take seconds. A stop-monitor action during that await
+        # invalidates the result: do not send a start push or launch a recorder.
+        if not recording.monitor_status or recording.manually_stopped or recording.stopping_in_progress:
+            return
         if not stream_info or not stream_info.anchor_name:
             logger.error(f"Fetch stream data failed: {recording.url}")
             recording.is_checking = False
@@ -389,7 +457,7 @@ class RecordingManager:
                 BackgroundService.get_instance().add_task(msg_manager.push_messages_sync, msg_title, push_content)
                 recording.notified_live_start = True
 
-            if not recording.only_notify_no_record:
+            if not recording.only_notify_no_record or manual_start:
                 recording.status_info = RecordingStatus.PREPARING_RECORDING
                 recording.loop_time_seconds = self.loop_time_seconds
                 self.start_update(recording)
@@ -412,15 +480,16 @@ class RecordingManager:
                 asyncio.create_task(recorder.end_message_push())
 
             recording.status_info = RecordingStatus.MONITORING
-            title = f"{stream_info.anchor_name or recording.streamer_name} - {self._[recording.quality]}"
-            if recording.streamer_name == self._["live_room"] or f"[{self._['is_live']}]" in recording.display_title:
-                recording.update(
-                    {
-                        "streamer_name": stream_info.anchor_name,
-                        "title": title,
-                        "display_title": title,
-                    }
-                )
+            is_default_name = recording.streamer_name == self._["live_room"]
+            name_for_title = (
+                stream_info.anchor_name if is_default_name and stream_info.anchor_name else recording.streamer_name
+            )
+            title = f"{name_for_title} - {self._[recording.quality]}"
+            if is_default_name or f"[{self._['is_live']}]" in recording.display_title:
+                updates = {"title": title, "display_title": title}
+                if is_default_name and stream_info.anchor_name:
+                    updates["streamer_name"] = stream_info.anchor_name
+                recording.update(updates)
                 self.services.run_coro(self.persist_recordings())
 
         recording.is_checking = False
@@ -496,7 +565,21 @@ class RecordingManager:
     async def check_free_space(self, output_dir: str | None = None):
         disk_space_limit = float(self.settings.user_config.get("recording_space_threshold") or 0)
         output_dir = output_dir or self.settings.get_video_save_path()
-        if utils.check_disk_capacity(output_dir) < disk_space_limit:
+        try:
+            free_space_gb = utils.check_disk_capacity(output_dir)
+        except OSError as error:
+            # Do not fall back to another volume: recordings would still target
+            # the broken path while the unrelated volume appears healthy.
+            self.services.recording_enabled = False
+            logger.error(f"Cannot inspect disk space at {output_dir}; recording disabled: {error}")
+            self.services.broadcast_snack(
+                self._["not_disk_space_tip"],
+                duration=86400,
+                show_close_icon=True,
+            )
+            return
+
+        if free_space_gb < disk_space_limit:
             self.services.recording_enabled = False
             logger.error(f"Disk space remaining is below {disk_space_limit} GB. Recording function disabled")
             self.services.broadcast_snack(

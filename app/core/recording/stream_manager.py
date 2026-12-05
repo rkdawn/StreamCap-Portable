@@ -2,7 +2,6 @@ import asyncio
 import os
 import shutil
 import subprocess
-import sys
 import time
 from datetime import datetime
 from typing import TypeVar
@@ -14,6 +13,7 @@ from ...utils import utils
 from ...utils.logger import logger
 from ..media import ffmpeg_builders
 from ..media.direct_downloader import DirectStreamDownloader
+from ..media.postprocess import build_script_argv, recording_segments, split_script_command
 from ..platforms import platform_handlers
 from ..platforms.platform_handlers import StreamData
 from ..runtime.process_manager import BackgroundService
@@ -123,7 +123,9 @@ class LiveStreamRecorder:
             return self.recording.recording_dir
 
         now = datetime.today().strftime("%Y-%m-%d_%H-%M-%S")
-        output_dir = self.output_dir.rstrip("/").rstrip("\\")
+        # Keep drive/UNC/POSIX root separators; stripping D:\\ produces
+        # a drive-relative path (D:folder) instead of an absolute save path.
+        output_dir = os.path.normpath(self.output_dir)
         if self.user_config.get("folder_name_platform"):
             output_dir = os.path.join(output_dir, stream_info.platform)
         if self.user_config.get("folder_name_author"):
@@ -144,8 +146,7 @@ class LiveStreamRecorder:
     def _get_save_path(self, filename: str, use_direct_download: bool = False) -> str:
         suffix = self.save_format
         suffix = "_%03d." + suffix if self.segment_record and not use_direct_download else "." + suffix
-        full_output_dir = self.output_dir if sys.platform != "linux" else self.output_dir.replace(" ", "_")
-        save_file_path = os.path.join(full_output_dir, (filename + suffix).replace(" ", "_"))
+        save_file_path = os.path.join(self.output_dir, (filename + suffix).replace(" ", "_"))
         return save_file_path.replace("\\", "/")
 
     @staticmethod
@@ -156,9 +157,11 @@ class LiveStreamRecorder:
         return cleaned_title
 
     def _handle_recording_error(self, record_name: str, error_msg: str, duration: int = 2000) -> None:
-        self.recording.status_info = RecordingStatus.RECORDING_ERROR
         try:
-            self.services.recording_manager.stop_recording(self.recording)
+            # A failed pull is not a user stop. Keep monitoring eligible for
+            # the next retry, and set ERROR after stop_recording updates state.
+            self.services.recording_manager.stop_recording(self.recording, manually_stopped=False)
+            self.recording.status_info = RecordingStatus.RECORDING_ERROR
             self.services.broadcast_card_update(self.recording)
             self.services.broadcast_pubsub("update", self.recording)
             self.services.broadcast_snack(record_name + " " + error_msg, duration=duration)
@@ -252,14 +255,27 @@ class LiveStreamRecorder:
             logger.error(f"No handler found for platform: {self.recording.url}")
             return
         stream_info = await handler.get_stream_info(self.live_url)
-        self.recording.is_checking = False
+        # The manager owns is_checking until it has applied this result.
         return stream_info
 
     async def start_recording(self, stream_info: StreamData):
-        """
-        Construct ffmpeg recording parameters and start recording
-        """
+        """Prepare a recording, rolling back state on any startup failure."""
+        try:
+            await self._start_recording(stream_info)
+        except Exception as e:
+            logger.error(f"Failed to prepare recording for {stream_info.anchor_name}: {e}")
+            self.recording.is_recording = False
+            self.recording.manually_stopped = False
+            self.recording.status_info = RecordingStatus.RECORDING_ERROR
+            await self.remove_active_recorder()
+            self.services.broadcast_card_update(self.recording)
+            self.services.broadcast_pubsub("update", self.recording)
+            self.services.broadcast_snack(
+                f"{stream_info.anchor_name} {self._['record_stream_error']}",
+            )
 
+    async def _start_recording(self, stream_info: StreamData):
+        """Construct parameters and schedule the selected download backend."""
         self.save_format, use_direct_download = self._get_record_format(stream_info)
         filename = self._get_filename(stream_info)
         self.output_dir = self._get_output_dir(stream_info)
@@ -333,9 +349,13 @@ class LiveStreamRecorder:
 
     async def remove_active_recorder(self):
         try:
-            if self.recording.rec_id in self.services.recording_manager.active_recorders:
-                del self.services.recording_manager.active_recorders[self.recording.rec_id]
-                logger.info(f"Removed recorder from active_recorders: {self.recording.rec_id}")
+            rec_id = self.recording.rec_id
+            active = self.services.recording_manager.active_recorders
+            # A stale recorder finishing late must not remove a newer recorder
+            # registered for the same recording.
+            if active.get(rec_id) is self:
+                del active[rec_id]
+                logger.info(f"Removed recorder from active_recorders: {rec_id}")
         except Exception as e:
             logger.error(f"Failed to remove recorder instance: {e}")
 
@@ -379,11 +399,16 @@ class LiveStreamRecorder:
         """
 
         logger.info(f"Starting ffmpeg recording - recorder id: {id(self)}, rec_id: {self.recording.rec_id}")
-        self.should_stop = False
+        # A stop may arrive after preparation but before this coroutine starts.
+        # Do not erase that request when the scheduled backend task runs.
+        self.should_stop = getattr(self, "should_stop", False)
         process = None
         stderr_task = None
 
         try:
+            if self.should_stop or self.recording.force_stop or not self.services.recording_enabled:
+                self.recording.is_recording = False
+                return False
             save_file_path = ffmpeg_command[-1]
 
             process = await asyncio.create_subprocess_exec(
@@ -405,8 +430,6 @@ class LiveStreamRecorder:
             while True:
                 if self.should_stop or self.recording.force_stop or not self.services.recording_enabled:
                     logger.info(f"Preparing to End Recording: {live_url}")
-                    await self.remove_active_recorder()
-                    self.recording.is_recording = False
                     try:
                         if os.name == "nt":
                             if process.stdin:
@@ -434,13 +457,16 @@ class LiveStreamRecorder:
 
                 if process.returncode is not None:
                     logger.info(f"Exit loop recording (normal 0 | abnormal 1): code={process.returncode}, {live_url}")
-                    await self.remove_active_recorder()
                     self.recording.is_recording = False
                     break
 
                 await asyncio.sleep(1)
 
             await process.wait()
+            self.recording.is_recording = False
+            # Keep the recorder registered until FFmpeg has fully exited.  A
+            # monitor retry must not overlap the old process while it drains.
+            await self.remove_active_recorder()
             stderr = await stderr_task
             return_code = process.returncode
             safe_return_codes = {0, 255}
@@ -465,15 +491,12 @@ class LiveStreamRecorder:
 
                 if self.user_config.get("convert_to_mp4") and self.save_format == "ts":
                     if self.segment_record:
-                        file_paths = utils.get_file_paths(os.path.dirname(save_file_path))
-                        prefix = os.path.basename(save_file_path).rsplit("_", maxsplit=1)[0]
-                        for path in file_paths:
-                            if prefix in path:
-                                try:
-                                    self.services.run_coro(self.converts_mp4(path, self.user_config["delete_original"]))
-                                except Exception as e:
-                                    logger.error(f"Failed to convert video: {e}")
-                                    await self.converts_mp4(path, self.user_config["delete_original"])
+                        for path in recording_segments(save_file_path):
+                            try:
+                                self.services.run_coro(self.converts_mp4(path, self.user_config["delete_original"]))
+                            except Exception as e:
+                                logger.error(f"Failed to convert video: {e}")
+                                await self.converts_mp4(path, self.user_config["delete_original"])
                     else:
                         try:
                             self.services.run_coro(
@@ -508,9 +531,13 @@ class LiveStreamRecorder:
                             self.user_config.get("convert_to_mp4"),
                         )
 
+        except asyncio.CancelledError:
+            self.recording.is_recording = False
+            raise
         except Exception as e:
             logger.error(f"An error occurred during the subprocess execution: {e}")
             self._handle_recording_error(record_name, self._["no_ffmpeg_tip"], duration=4000)
+            self.recording.is_recording = False
             return False
         finally:
             if process is not None and process.returncode is None:
@@ -521,7 +548,11 @@ class LiveStreamRecorder:
                     pass
             if stderr_task is not None:
                 await asyncio.gather(stderr_task, return_exceptions=True)
-            self.recording.record_url = None
+            await self.remove_active_recorder()
+            manager = getattr(self.services, "recording_manager", None)
+            active = getattr(manager, "active_recorders", {}).get(self.recording.rec_id)
+            if active is None or active is self:
+                self.recording.record_url = None
 
         return True
 
@@ -548,12 +579,21 @@ class LiveStreamRecorder:
         """Actual execution method for transcoding"""
         converts_success = False
         save_path = ""
+        process = None
         try:
             converts_file_path = converts_file_path.replace("\\", "/")
             if os.path.exists(converts_file_path) and os.path.getsize(converts_file_path) > 0:
                 save_path = converts_file_path.rsplit(".", maxsplit=1)[0] + ".mp4"
+                # Some FFmpeg builds return zero even when -n refuses an
+                # existing output. Never treat that as a successful remux
+                # and delete or move the source recording.
+                if os.path.lexists(save_path):
+                    logger.error(f"Video transcoding skipped; output already exists: {save_path}")
+                    return
                 ffmpeg_command = [
                     "ffmpeg",
+                    "-nostdin",
+                    "-n",
                     "-i",
                     converts_file_path,
                     "-c:v",
@@ -573,8 +613,7 @@ class LiveStreamRecorder:
                 )
 
                 self.services.process_manager.add_process(process)
-                task = asyncio.create_task(process.communicate())
-                _, stderr = await task
+                _, stderr = await process.communicate()
                 if process.returncode == 0:
                     converts_success = True
                     logger.info(f"Video transcoding completed: {save_path}")
@@ -585,6 +624,15 @@ class LiveStreamRecorder:
 
         except subprocess.CalledProcessError as e:
             logger.error(f"Video transcoding failed! Error message: {e.output.decode()}")
+        except OSError as e:
+            logger.error(f"Video transcoding failed! Error message: {e}")
+        finally:
+            if process is not None and process.returncode is None:
+                try:
+                    process.kill()
+                    await process.wait()
+                except ProcessLookupError:
+                    pass
 
         try:
             if converts_success:
@@ -615,33 +663,19 @@ class LiveStreamRecorder:
     ):
         from ..runtime.process_manager import BackgroundService
 
-        if "python" in script_command:
-            params = [
-                f'--record_name "{record_name}"',
-                f'--save_file_path "{save_file_path}"',
-                f"--save_type {save_type}",
-                f"--split_video_by_time {split_video_by_time}",
-                f"--converts_to_mp4 {converts_to_mp4}",
-            ]
-        else:
-            params = [
-                f'"{record_name.split(" ", maxsplit=1)[-1]}"',
-                f'"{save_file_path}"',
-                save_type,
-                f"split_video_by_time: {split_video_by_time}",
-                f"converts_to_mp4: {converts_to_mp4}",
-            ]
-        script_command = script_command.strip() + " " + " ".join(params)
+        script_argv = build_script_argv(
+            script_command, record_name, save_file_path, save_type, split_video_by_time, converts_to_mp4
+        )
 
         if not self.services.recording_enabled:
             logger.info("Application is closing, adding script execution task to background service")
-            BackgroundService.get_instance().add_task(self.run_script_sync, script_command)
+            BackgroundService.get_instance().add_task(self.run_script_sync, script_argv)
         else:
-            self.services.run_coro(self.run_script_async(script_command))
+            self.services.run_coro(self.run_script_async(script_argv))
 
         logger.success("Script command execution initiated!")
 
-    def run_script_sync(self, command: str) -> None:
+    def run_script_sync(self, command: str | list[str]) -> None:
         """Synchronous version of the script execution method, used for background service"""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -650,10 +684,11 @@ class LiveStreamRecorder:
         finally:
             loop.close()
 
-    async def run_script_async(self, command: str) -> None:
+    async def run_script_async(self, command: str | list[str]) -> None:
         try:
+            argv = split_script_command(command) if isinstance(command, str) else command
             process = await asyncio.create_subprocess_exec(
-                *command.split(),
+                *argv,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 startupinfo=self.subprocess_start_info,
@@ -711,9 +746,11 @@ class LiveStreamRecorder:
         """
 
         logger.info(f"Starting direct download - recorder id: {id(self)}, rec_id: {self.recording.rec_id}")
-        self.should_stop = False
+        self.should_stop = getattr(self, "should_stop", False)
 
         try:
+            if self.should_stop or self.recording.force_stop or not self.services.recording_enabled:
+                return False
             await self.direct_downloader.start_download()
 
             self.recording.status_info = RecordingStatus.RECORDING
@@ -725,7 +762,6 @@ class LiveStreamRecorder:
             while True:
                 if self.should_stop or self.recording.force_stop or not self.services.recording_enabled:
                     logger.info(f"Prepare to end direct download: {live_url}")
-                    await self.remove_active_recorder()
                     self.recording.is_recording = False
                     await self.direct_downloader.stop_download()
                     self.recording.force_stop = False
@@ -738,6 +774,12 @@ class LiveStreamRecorder:
 
             await self.remove_active_recorder()
             self.recording.is_recording = False
+
+            download_error = self.direct_downloader.error if self.direct_downloader else None
+            if download_error and not self.should_stop:
+                logger.error(f"Direct download failed for {record_name}: {download_error}")
+                self._handle_recording_error(record_name, self._["record_stream_error"])
+                return False
 
             if not self.recording.is_recording:
                 await self._handle_recording_finished(
@@ -774,12 +816,23 @@ class LiveStreamRecorder:
 
             return True
 
+        except asyncio.CancelledError:
+            if self.direct_downloader:
+                await self.direct_downloader.stop_download()
+            await self.remove_active_recorder()
+            self.recording.is_recording = False
+            raise
         except Exception as e:
             logger.error(f"Error occurred during direct download: {e}")
             self._handle_recording_error(record_name, self._["record_stream_error"])
             return False
         finally:
-            self.recording.record_url = None
+            await self.remove_active_recorder()
+            manager = getattr(self.services, "recording_manager", None)
+            active = getattr(manager, "active_recorders", {}).get(self.recording.rec_id)
+            if active is None or active is self:
+                self.recording.is_recording = False
+                self.recording.record_url = None
 
     async def stop_recording_notify(self):
         if desktop_notify.should_push_notification(self.app):

@@ -23,7 +23,7 @@ class CustomHandler(PlatformHandler):
         if ".flv" in live_url:
             stream_data.flv_url = live_url
         if ".m3u8" in live_url:
-            stream_data.flv_url = live_url
+            stream_data.m3u8_url = live_url
         return stream_data
 
 

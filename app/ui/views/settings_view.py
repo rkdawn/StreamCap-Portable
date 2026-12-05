@@ -22,11 +22,15 @@ class SettingsPage(PageBase):
         self.page_name = "settings"
         self.config_manager = self.app.config_manager
 
-        self.user_config = self.config_manager.load_user_config()
+        # All web sessions and the headless recorder share the same live
+        # configuration. Reloading a private copy here makes older tabs edit
+        # settings that the backend no longer reads.
+        shared = self.app.services.settings_config
+        self.user_config = shared.user_config
         self.language_option = self.config_manager.load_language_config()
         self.default_config = self.config_manager.load_default_config()
-        self.cookies_config = self.config_manager.load_cookies_config()
-        self.accounts_config = self.config_manager.load_accounts_config()
+        self.cookies_config = shared.cookies_config
+        self.accounts_config = shared.accounts_config
 
         self.language_code = None
         self.default_language = None
@@ -121,6 +125,7 @@ class SettingsPage(PageBase):
         select_language = self.user_config.get("language")
         self.language_code = self.language_option.get(select_language, default_language_code)
         self.app.language_code = self.language_code
+        self.app.services.settings_config.language_code = self.language_code
 
     def get_config_value(self, key, default=None):
         return self.user_config.get(key, self.default_config.get(key, default))
@@ -137,9 +142,10 @@ class SettingsPage(PageBase):
 
         async def confirm_dlg(_):
             ui_language = self.user_config["language"]
-            self.user_config = self.default_config.copy()
-            self.user_config["language"] = ui_language
-            self.app.services.settings_config.adopt_user_config(self.user_config)
+            restored = self.default_config.copy()
+            restored["language"] = ui_language
+            self.user_config.clear()
+            self.user_config.update(restored)
             self.app.language_manager.notify_observers()
             self.page.run_task(self.load)
             await self.config_manager.save_user_config(self.user_config)
@@ -338,7 +344,7 @@ class SettingsPage(PageBase):
                         self.create_setting_row(
                             self._["remember_window_size"],
                             ft.Switch(
-                                value=self.get_config_value("remember_window_size", False),
+                                value=self.get_config_value("remember_window_size", True),
                                 on_change=self.on_change,
                                 data="remember_window_size",
                             ),

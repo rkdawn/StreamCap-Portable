@@ -52,9 +52,37 @@ class ConfigManager:
         self._init_config(self.default_config_path, default_config)
 
     def init_user_config(self):
-        if os.path.exists(self.user_config_path) and self.load_user_config():
+        if not os.path.exists(self.user_config_path):
+            shutil.copy2(self.default_config_path, self.user_config_path)
             return
-        shutil.copy(self.default_config_path, self.user_config_path)
+
+        try:
+            with open(self.user_config_path, encoding="utf-8") as file:
+                user_config = json.load(file)
+            if isinstance(user_config, dict):
+                return
+            logger.error(f"User config must contain a JSON object: {self.user_config_path}")
+        except (OSError, json.JSONDecodeError) as error:
+            logger.error(f"Failed to load user config: {error}")
+
+        backup_path = self._get_user_config_backup_path()
+        try:
+            shutil.copy2(self.user_config_path, backup_path)
+            logger.warning(f"User config is empty or corrupted; backed up to {backup_path}")
+        except OSError as error:
+            # Never overwrite the only copy when its backup could not be made.
+            logger.error(f"Failed to back up corrupted user config: {error}")
+            return
+
+        shutil.copy2(self.default_config_path, self.user_config_path)
+
+    def _get_user_config_backup_path(self) -> str:
+        backup_path = f"{self.user_config_path}.bak"
+        backup_index = 1
+        while os.path.exists(backup_path):
+            backup_path = f"{self.user_config_path}.bak.{backup_index}"
+            backup_index += 1
+        return backup_path
 
     def init_cookies_config(self):
         cookies_config = {}

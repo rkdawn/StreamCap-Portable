@@ -1,16 +1,26 @@
+# StreamCap Portable
+
+基于 [ihmily/StreamCap](https://github.com/ihmily/StreamCap) 的个人维护版本，提供 Windows x64 绿色包与录制稳定性修复，并非上游官方发行。
+
+- 下载：[1.01 修复测试版](https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01)。推荐包含 FFmpeg 的完整绿色版；noFF 版需另备 FFmpeg。
+- 使用：[Windows 绿色版说明](./docs/PORTABLE.md)；变更：[1.01](./docs/releases/v1.01.md)。
+- 保留上游代码历史、作者署名和 Apache-2.0 许可证。
+
+本仓库目前只提供 Windows x64 预构建包。下文的 macOS、Web 和 Docker 为上游功能与使用参考；上游预构建包及 Docker 镜像不包含本仓库的个人修复。
+
 <div align="center">
   <img src="./assets/images/logo.svg" alt="StreamCap" />
 </div>
 <p align="center">
   <img alt="Python version" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
-  <a href="https://github.com/ihmily/StreamCap">
+  <a href="https://github.com/rkdawn/StreamCap-Portable">
       <img alt="Supported Platforms" src="https://img.shields.io/badge/Platforms-Win%20%7C%20Mac%20%7C%20Linux-6B5BFF.svg"></a>
     <a href="https://hub.docker.com/r/ihmily/streamcap/tags">
-      <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/ihmily/streamcap?label=Docker%20Pulls&color=2496ED&logo=docker&v=0"></a>
-  <a href="https://github.com/ihmily/StreamCap/releases/latest">
-      <img alt="Latest Release" src="https://img.shields.io/github/v/release/ihmily/StreamCap"></a>
-  <a href="https://github.com/ihmily/StreamCap/releases/latest">
-      <img alt="Downloads" src="https://img.shields.io/github/downloads/ihmily/StreamCap/total?v=0"></a>
+      <img alt="Upstream Docker Pulls" src="https://img.shields.io/docker/pulls/ihmily/streamcap?label=Upstream%20Docker%20Pulls&color=2496ED&logo=docker&v=0"></a>
+  <a href="https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01">
+      <img alt="Release" src="https://img.shields.io/github/v/release/rkdawn/StreamCap-Portable?include_prereleases"></a>
+  <a href="https://github.com/rkdawn/StreamCap-Portable/releases">
+      <img alt="Downloads" src="https://img.shields.io/github/downloads/rkdawn/StreamCap-Portable/total?v=0"></a>
 </p>
 <div align="center">
   简体中文 / <a href="./README_EN.md">English</a>
@@ -38,10 +48,12 @@ StreamCap 是一个基于FFmpeg和StreamGet的多平台直播流录制客户端�
 
 ### 1.**运行预构建的程序**：
 
-访问 [StreamCap Releases](https://github.com/ihmily/StreamCap/releases/latest) 页面，根据自身系统下载对应的最新版本压缩包。
+访问本仓库的 [1.01 修复测试版](https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01) 页面下载 Windows x64 绿色包。
 
-- **Windows 用户**：下载 `StreamCap.zip` 文件，解压后运行 `StreamCap.exe`。
-- **macOS 用户**：下载 `StreamCap.dmg` 文件，按照提示完成安装，即可在启动台找到应用并运行。
+- **完整绿色版（推荐）**：下载 `StreamCap_1.01_Win_x64_Portable.zip`，包含 FFmpeg。
+- **noFF 精简绿色版**：下载 `StreamCap_1.01_Win_x64_noFF_Portable.zip`，需要自行提供 FFmpeg。
+- 整体解压到可写目录后运行 `StreamCap.exe`；保留 `_internal` 与 `portable.flag`。配置、日志等运行数据保存在同目录 `data` 中。
+- macOS 官方包请访问[上游 Releases](https://github.com/ihmily/StreamCap/releases)，不包含本仓库修复。
 
 ### 2.从源代码运行
 
@@ -50,8 +62,8 @@ StreamCap 是一个基于FFmpeg和StreamGet的多平台直播流录制客户端�
 1.**克隆项目代码**：
 
 ```bash
-git clone https://github.com/ihmily/StreamCap.git
-cd StreamCap
+git clone https://github.com/rkdawn/StreamCap-Portable.git
+cd StreamCap-Portable
 ```
 
 2.**安装依赖**：

@@ -68,6 +68,7 @@
     "theme_color": "blue",
     "is_grid_view": true,
     "theme_mode": "light",
+    "remember_window_size": true,
     "platform_max_concurrent_requests": "3",
     "last_route": "/home",
     "check_live_on_browser_refresh": false

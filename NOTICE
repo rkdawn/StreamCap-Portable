@@ -1,0 +1,16 @@
+StreamCap Portable
+
+Based on StreamCap by Hmily and the StreamCap contributors:
+https://github.com/ihmily/StreamCap
+
+The original Apache License, Version 2.0, is preserved in LICENSE.
+The upstream source history and existing copyright notices are retained.
+
+Modifications as of 2026-12-05 include recording and monitoring reliability
+fixes, safer post-processing and configuration handling, window-size
+persistence, and Windows portable packaging with executable-local data.
+See docs/releases/v1.01.md and docs/PORTABLE.md for the modification summary
+and distribution details. This is not an official upstream release.
+
+Bundled third-party components retain their respective licenses. The Windows
+packages include license notices under licenses/ and in dependency folders.

@@ -82,6 +82,19 @@ class FFmpegCommandBuilder(abc.ABC):
             # FFmpeg 8 rejects container/extension mismatches in strict mode.
             hls_input_options = ["-extension_picky", "0"]
 
+        # HTTP reconnect options are input options and must appear before -i.
+        # Explicit boolean values are required by newer FFmpeg versions.
+        reconnect_options = []
+        if self.record_url.startswith(("http://", "https://")):
+            reconnect_options = [
+                "-reconnect_delay_max",
+                "60",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_at_eof",
+                "1",
+            ]
+
         # fmt: off
         command = [
             "ffmpeg",
@@ -92,19 +105,16 @@ class FFmpegCommandBuilder(abc.ABC):
             "-hide_banner",
             "-user_agent", FFMPEG_USER_AGENT,
             "-protocol_whitelist", "rtmp,crypto,file,http,https,tcp,tls,udp,rtp,httpproxy",
-            "-thread_queue_size", "1024",
             "-analyzeduration", config["analyzeduration"],
             "-probesize", config["probesize"],
             "-fflags", "+discardcorrupt+igndts",
             "-re",
             *hls_input_options,
+            *reconnect_options,
             "-i", self.record_url,
             "-bufsize", config["bufsize"],
             "-sn",
             "-dn",
-            "-reconnect_delay_max", "60",
-            "-reconnect_streamed",
-            "-reconnect_at_eof",
             "-max_muxing_queue_size", config["max_muxing_queue_size"],
             "-correct_ts_overflow", "1",
             "-avoid_negative_ts", "1",

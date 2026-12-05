@@ -177,3 +177,21 @@ backup_config/
 ffmpeg.exe
 ffplay.exe
 ffprobe.exe
+
+# Local maintenance, runtime data and release artifacts
+/.claude/
+/.tools/
+/.venv-build/
+/vendor/
+/tmp/
+/archive/
+/outputs/
+/data/
+
+# Local handover reports and rollback evidence (not distribution documents)
+/docs/handover-*.md
+/docs/issue-audit-*.md
+/docs/issue-fixes-*.md
+/docs/windows-test-*.md
+/docs/portable-1.*-20*.md
+/docs/github-release-*.md

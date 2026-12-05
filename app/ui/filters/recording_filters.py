@@ -1,34 +1,23 @@
-from ...models.recording.recording_status_model import RecordingStatus
+from ...models.recording.recording_status_model import CardStateType
 from ..components.state.recording_card_state import RecordingCardState
 
 
 class RecordingFilters:
     @staticmethod
     def _is_error_status(recording) -> bool:
-        return recording.status_info in RecordingCardState.ERROR_STATUSES
+        return RecordingCardState.get_card_state(recording) == CardStateType.ERROR
 
     @staticmethod
     def _is_live_status(recording) -> bool:
-        return (
-            recording.is_live
-            and recording.monitor_status
-            and not recording.is_recording
-            and recording.status_info not in RecordingCardState.ERROR_STATUSES
-            and recording.status_info != RecordingStatus.NOT_IN_SCHEDULED_CHECK
-        )
+        return RecordingCardState.get_card_state(recording) == CardStateType.LIVE
 
     @staticmethod
     def _is_offline_status(recording) -> bool:
-        return (
-            not recording.is_live
-            and recording.monitor_status
-            and recording.status_info not in RecordingCardState.ERROR_STATUSES
-            and recording.status_info != RecordingStatus.NOT_IN_SCHEDULED_CHECK
-        )
+        return RecordingCardState.get_card_state(recording) == CardStateType.OFFLINE
 
     @staticmethod
     def _is_stopped_status(recording) -> bool:
-        return not recording.monitor_status or recording.status_info == RecordingStatus.NOT_IN_SCHEDULED_CHECK
+        return RecordingCardState.get_card_state(recording) == CardStateType.STOPPED
 
     STATUS_FILTER_MAP = {
         "all": lambda rec: True,

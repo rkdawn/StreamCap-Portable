@@ -14,6 +14,7 @@ from app.core.runtime.bundled_env import patch_macos_flet_launcher, setup_bundle
 from app.core.runtime.paths import prepend_user_bin_dirs, resource_dir
 from app.lifecycle.app_close_handler import handle_app_close
 from app.lifecycle.tray_manager import TrayManager
+from app.lifecycle.window_state import restored_size, save_window_size
 from app.ui.components.common.save_progress_overlay import SaveProgressOverlay
 from app.ui.layout.responsive_layout import setup_responsive_layout
 from app.ui.views.login_view import LoginPage
@@ -42,33 +43,25 @@ async def setup_desktop_window(page: ft.Page, app: App) -> None:
     page.window.always_on_top = False
     page.focused = True
 
+    window_scale = get_desktop_window_scale(page)
+    page.window.min_width = MIN_WIDTH
+    page.window.min_height = MIN_HEIGHT
+    default_width, default_height = 1100, 720
     try:
-        window_scale = get_desktop_window_scale(page)
-        page.window.min_width = MIN_WIDTH
-        page.window.min_height = max(MIN_HEIGHT, MIN_WIDTH * window_scale)
-
-        if app.settings.user_config.get("remember_window_size"):
-            window_width = app.settings.user_config.get("window_width")
-            window_height = app.settings.user_config.get("window_height")
-            if window_width and window_height:
-                page.window.width = int(window_width)
-                page.window.height = int(window_height)
-            else:
-                screen = get_monitors()[0]
-                page.window.width = int(screen.width * window_scale)
-                page.window.height = int(screen.height * window_scale)
-        else:
-            screen = get_monitors()[0]
-            page.window.width = int(screen.width * window_scale)
-            page.window.height = int(screen.height * window_scale)
-
-        page.update()
-        await page.window.center()
-        await page.window.to_front()
-        page.window.visible = True
-        page.update()
-    except IndexError:
-        logger.warning("No monitors detected, using default window size.")
+        screen = get_monitors()[0]
+        default_width = min(1280, int(screen.width * window_scale))
+        default_height = min(800, int(screen.height * window_scale))
+    except Exception as ex:
+        logger.warning(f"No monitors detected, using default window size: {ex}")
+    page.window.width, page.window.height = restored_size(
+        app.settings.user_config, default_width, default_height, MIN_WIDTH, MIN_HEIGHT
+    )
+    page.window.maximized = False
+    page.update()
+    await page.window.center()
+    await page.window.to_front()
+    page.window.visible = True
+    page.update()
 
 
 def get_route_handler() -> dict[str, str]:
@@ -96,11 +89,11 @@ def handle_route_change(page: ft.Page, app: App) -> Callable:
 
 def handle_window_event(page: ft.Page, app: App, save_progress_overlay: "SaveProgressOverlay") -> Callable:
     async def on_window_event(e) -> None:
+        # Flet 0.85 can report stale cached dimensions with CLOSE. RESIZED
+        # carries the current native bounds; do not overwrite them on exit.
+        if e.type == ft.WindowEventType.RESIZED:
+            await save_window_size(page, app)
         if e.type == ft.WindowEventType.CLOSE:
-            if app.settings.user_config.get("remember_window_size"):
-                app.settings.user_config["window_width"] = page.window.width
-                app.settings.user_config["window_height"] = page.window.height
-                await app.config_manager.save_user_config(app.settings.user_config)
             await handle_app_close(page, app, save_progress_overlay)
 
     return on_window_event

@@ -1,16 +1,26 @@
+# StreamCap Portable
+
+A personally maintained derivative of [ihmily/StreamCap](https://github.com/ihmily/StreamCap), with Windows x64 portable packages and recording reliability fixes. This is not an official upstream release.
+
+- Download: [1.01 repair test build](https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01). The full package includes FFmpeg; the noFF package requires an external FFmpeg installation.
+- [Portable package guide (Chinese)](./docs/PORTABLE.md) and [1.01 changes (Chinese)](./docs/releases/v1.01.md).
+- Upstream history, author attribution and the Apache-2.0 license are retained.
+
+Only Windows x64 binaries are provided here. The macOS, Web and Docker sections below are upstream reference material; upstream binaries and Docker images do not include these personal fixes.
+
 <div align="center">
   <img src="./assets/images/logo.svg" alt="StreamCap" />
 </div>
 <p align="center">
   <img alt="Python version" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
-  <a href="https://github.com/ihmily/StreamCap">
+  <a href="https://github.com/rkdawn/StreamCap-Portable">
       <img alt="Supported Platforms" src="https://img.shields.io/badge/Platforms-Win%20%7C%20Mac%20%7C%20Linux-6B5BFF.svg"></a>
     <a href="https://hub.docker.com/r/ihmily/streamcap/tags">
-      <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/ihmily/streamcap?label=Docker%20Pulls&color=2496ED&logo=docker&v=0"></a>
-  <a href="https://github.com/ihmily/StreamCap/releases/latest">
-      <img alt="Latest Release" src="https://img.shields.io/github/v/release/ihmily/StreamCap"></a>
-  <a href="https://github.com/ihmily/StreamCap/releases/latest">
-      <img alt="Downloads" src="https://img.shields.io/github/downloads/ihmily/StreamCap/total?v=0"></a>
+      <img alt="Upstream Docker Pulls" src="https://img.shields.io/docker/pulls/ihmily/streamcap?label=Upstream%20Docker%20Pulls&color=2496ED&logo=docker&v=0"></a>
+  <a href="https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01">
+      <img alt="Release" src="https://img.shields.io/github/v/release/rkdawn/StreamCap-Portable?include_prereleases"></a>
+  <a href="https://github.com/rkdawn/StreamCap-Portable/releases">
+      <img alt="Downloads" src="https://img.shields.io/github/downloads/rkdawn/StreamCap-Portable/total?v=0"></a>
 </p>
 <div align="center">
   English / <a href="./README.md">Chinese</a>
@@ -37,10 +47,12 @@ StreamCap is a multi-platform live stream recording client based on FFmpeg and S
 
 ### 1. **Run the Pre-Built Program**
 
-Visit the [StreamCap Releases](https://github.com/ihmily/StreamCap/releases/latest) page and download the latest version according to your operating system:
+Visit this repository's [1.01 repair test build](https://github.com/rkdawn/StreamCap-Portable/releases/tag/v1.01) to download a Windows x64 portable package:
 
-- **Windows Users**: Download the `StreamCap.zip` file, extract it, and run `StreamCap.exe`.
-- **macOS Users**: Download the `StreamCap.dmg` file and follow the on-screen instructions to install, then you can find the application in the Launchpad to run it.
+- **Full package (recommended)**: `StreamCap_1.01_Win_x64_Portable.zip`, including FFmpeg.
+- **noFF package**: `StreamCap_1.01_Win_x64_noFF_Portable.zip`, requiring an external FFmpeg installation.
+- Extract the entire ZIP to a writable directory and run `StreamCap.exe`. Keep `_internal` and `portable.flag`; runtime data is stored in the adjacent `data` directory.
+- Official macOS binaries remain available from [upstream Releases](https://github.com/ihmily/StreamCap/releases) and do not include these fixes.
 
 ### 2. Running from Source Code
 
@@ -49,8 +61,8 @@ Ensure you have **Python 3.10** or a higher version installed.💥
 1.**Clone the Project Code**:
 
 ```bash
-git clone https://github.com/ihmily/StreamCap.git
-cd StreamCap
+git clone https://github.com/rkdawn/StreamCap-Portable.git
+cd StreamCap-Portable
 ```
 
 2.**Install Dependencies**:

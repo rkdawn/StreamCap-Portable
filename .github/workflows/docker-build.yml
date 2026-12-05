@@ -1,8 +1,7 @@
 name: Docker Build and Push
 
+# Container publishing is manual; Windows release tags must not publish Docker images.
 on:
-  push:
-    tags: [ "v*" ]
   workflow_dispatch:
 
 jobs:

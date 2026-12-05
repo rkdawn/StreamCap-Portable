@@ -135,8 +135,15 @@ def remove_emojis(text: str, replace_text: str = "") -> str:
 
 
 def check_disk_capacity(file_path: str | Path, show: bool = False) -> float:
-    absolute_path = os.path.abspath(file_path)
-    directory = os.path.dirname(absolute_path)
+    directory = os.path.abspath(file_path)
+    # The input is a recording directory, not a filename. In particular, a
+    # mounted output directory may live on a different volume than its parent.
+    # For not-yet-created folders, inspect the nearest existing ancestor.
+    while not os.path.exists(directory):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
     disk_usage = shutil.disk_usage(directory)
     disk_root = Path(directory).anchor
     free_space_gb = disk_usage.free / (1024**3)

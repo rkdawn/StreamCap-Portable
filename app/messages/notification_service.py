@@ -23,7 +23,8 @@ class NotificationService:
                 response.raise_for_status()
                 return response.json()
         except Exception as e:
-            logger.info(f"Push failed, push address: {url},  Error message: {e}")
+            # Webhook URLs and Telegram bot URLs can contain credentials.
+            logger.info(f"Push failed. Error message: {e}")
             return {"error": str(e)}
 
     async def send_to_dingtalk(
@@ -111,8 +112,16 @@ class NotificationService:
         try:
             json_data = {"chat_id": chat_id, "text": content}
             url = "https://api.telegram.org/bot" + token + "/sendMessage"
-            _resp = await self._async_post(url, json_data, proxy or None)
-            return {"success": [1], "error": []}
+            response = await self._async_post(url, json_data, proxy or None)
+            if isinstance(response, dict) and response.get("ok") is True:
+                return {"success": [1], "error": []}
+            error_detail = (
+                response.get("description") or response.get("error")
+                if isinstance(response, dict)
+                else response
+            )
+            logger.info(f"Telegram push failed, chat ID: {chat_id}, Error message: {error_detail}")
+            return {"success": [], "error": [1]}
         except Exception as e:
             logger.info(f"Telegram push failed, chat ID: {chat_id},  Error message: {e}")
             return {"success": [], "error": [1]}
@@ -171,7 +180,7 @@ class NotificationService:
         call: str = "",
     ) -> dict[str, Any]:
         results = {"success": [], "error": []}
-        api_list = api.replace("，", ",").split(",") if api.strip() else []
+        api_list = [item.strip() for item in api.replace("，", ",").split(",") if item.strip()]
         tags = tags.replace("，", ",").split(",") if tags else ["partying_face"]
         actions = [{"action": "view", "label": "view live", "url": action_url}] if action_url else []
         for _api in api_list:
@@ -193,7 +202,9 @@ class NotificationService:
                 "call": call,
             }
 
-            resp = await self._async_post(_api, json_data)
+            # JSON publishing (with a topic field) uses the server root.
+            # Posting this JSON to /topic publishes the JSON text as the body.
+            resp = await self._async_post(server + "/", json_data)
             if "error" not in resp:
                 results["success"].append(_api)
             else:

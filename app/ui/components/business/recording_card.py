@@ -41,7 +41,7 @@ class RecordingCardManager:
             check_live_on_browser_refresh = self.app.settings.user_config.get("check_live_on_browser_refresh", True)
             if self.app.recording_enabled and not subscribe_add_cards:
                 if check_live_on_browser_refresh or recording.streamer_name == self._["live_room"]:
-                    self.app.page.run_task(self.app.record_manager.check_if_live, recording)
+                    self.app.services.run_coro(self.app.record_manager.check_if_live(recording))
 
         card_data = self._create_card_components(recording)
         self.cards_obj[rec_id] = card_data
@@ -320,9 +320,8 @@ class RecordingCardManager:
                 await self.app.snack_bar.show_snack_bar(self._["stop_record_tip"])
             else:
                 if recording.monitor_status:
-                    await self.app.record_manager.check_if_live(recording)
+                    await self.app.record_manager.check_if_live(recording, manual_start=True)
                     if recording.is_live:
-                        self.app.record_manager.start_update(recording)
                         await self.app.snack_bar.show_snack_bar(self._["pre_record_tip"], bgcolor=ft.Colors.PRIMARY)
                     else:
                         await self.app.snack_bar.show_snack_bar(self._["is_not_live_tip"])
